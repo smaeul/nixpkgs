@@ -26,6 +26,7 @@
   coreutils,
   fetchurl,
   fetchgit,
+  nukeReferences,
   perl,
   python3,
   sphinx,
@@ -378,6 +379,10 @@
   # option will force it to do an unregistered build when set to true.
   # See https://gitlab.haskell.org/ghc/ghc/-/wikis/building/unregisterised
   enableUnregisterised ? false,
+
+  # Whether to build a stage3 (cross-compiled native GHC) bindist
+  # in addition to the normal compiler
+  enableStage3 ? false,
 }:
 
 assert !enableNativeBignum -> gmp != null;
@@ -388,6 +393,10 @@ assert stdenv.buildPlatform == stdenv.hostPlatform || stdenv.hostPlatform == std
 # It is currently impossible to cross-compile GHC with Hadrian.
 assert lib.assertMsg (stdenv.buildPlatform.canExecute stdenv.hostPlatform)
   "GHC >= 9.6 can't be cross-compiled. If you meant to build a GHC cross-compiler, use `buildPackages`.";
+
+assert
+  enableStage3
+  -> lib.versionAtLeast version "10.1.20261114" && stdenv.hostPlatform != stdenv.targetPlatform;
 
 let
   inherit (stdenv) buildPlatform hostPlatform targetPlatform;
@@ -624,7 +633,7 @@ stdenv.mkDerivation (
       }"
     ''
     # Haddock and sphinx need a working locale
-    + lib.optionalString (enableDocs || hasHaddock) (
+    + lib.optionalString (enableDocs || enableStage3 || hasHaddock) (
       ''
         export LANG="en_US.UTF-8"
       ''
@@ -784,6 +793,9 @@ stdenv.mkDerivation (
     ]
     ++ lib.optionals enableDocs [
       sphinx
+    ]
+    ++ lib.optionals enableStage3 [
+      nukeReferences
     ];
 
     # For building runtime libs
@@ -834,7 +846,9 @@ stdenv.mkDerivation (
       echo "hadrianFlags: ''${hadrianFlags[@]}"
 
       # We need to go via the bindist for installing
-      hadrian "''${hadrianFlags[@]}" binary-dist-dir
+      hadrian "''${hadrianFlags[@]}" binary-dist-dir${
+        if enableStage3 then " binary-dist-dir-stage3" else ""
+      }
 
       runHook postBuild
     '';
@@ -856,7 +870,8 @@ stdenv.mkDerivation (
     outputs = [
       "out"
       "doc"
-    ];
+    ]
+    ++ lib.optional enableStage3 "stage3";
 
     # We need to configure the bindist *again* before installing
     # https://gitlab.haskell.org/ghc/ghc/-/issues/22058
@@ -920,6 +935,14 @@ stdenv.mkDerivation (
 
       # Install the bash completion file.
       install -Dm 644 utils/completion/ghc.bash $out/share/bash-completion/completions/${targetPrefix}ghc
+    ''
+    + lib.optionalString enableStage3 ''
+      mkdir $stage3
+      pushd _build/bindist-stage3/*
+      nuke-refs bin/* $(find lib -name '*.hi')
+      rm lib/package.conf.d/package.cache lib/targets/default.target
+      tar cf $stage3/''${PWD##*/}.tar *
+      popd
     '';
 
     passthru = {
